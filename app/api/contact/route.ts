@@ -1,99 +1,90 @@
 import { NextResponse } from 'next/server';
-import nodemailer from 'nodemailer';
 import { z } from 'zod';
-import DOMPurify from 'isomorphic-dompurify';
+import { isEmailConfigured, sendEmail } from '@/lib/email';
 
-// Input validation schema
 const contactSchema = z.object({
-  name: z.string().min(1).max(100).trim(),
-  email: z.string().email().max(100).trim().toLowerCase(),
-  message: z.string().min(10).max(1000).trim(),
+  name: z.string().trim().min(1, 'Please enter your name.').max(100, 'Name must be 100 characters or fewer.'),
+  email: z
+    .string()
+    .trim()
+    .toLowerCase()
+    .max(100, 'Email must be 100 characters or fewer.')
+    .pipe(z.email('Please enter a valid email address.')),
+  message: z
+    .string()
+    .trim()
+    .min(10, 'Message must be at least 10 characters.')
+    .max(1000, 'Message must be 1000 characters or fewer.'),
+  // Honeypot: hidden from people, often filled in by bots
+  website: z.string().optional(),
 });
 
+function escapeHtml(value: string) {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 export async function POST(request: Request) {
+  let body: unknown;
   try {
-    // Validate request method
-    if (request.method !== 'POST') {
-      return NextResponse.json(
-        { error: 'Method not allowed' },
-        { status: 405 }
-      );
-    }
+    body = await request.json();
+  } catch {
+    return NextResponse.json({ error: 'Invalid request body.' }, { status: 400 });
+  }
 
-    // Parse and validate input
-    const body = await request.json();
-    const result = contactSchema.safeParse(body);
-    
-    if (!result.success) {
-      return NextResponse.json(
-        { error: 'Invalid input', details: result.error.flatten() },
-        { status: 400 }
-      );
-    }
-
-    const { name, email, message } = result.data;
-
-    // Sanitize inputs
-    const sanitizedName = DOMPurify.sanitize(name);
-    const sanitizedMessage = DOMPurify.sanitize(message);
-
-    // Configure nodemailer transporter with strict security
-    const transporter = nodemailer.createTransport({
-      host: process.env.EMAIL_HOST,
-      port: parseInt(process.env.EMAIL_PORT || '587'),
-      secure: process.env.EMAIL_SECURE === 'true',
-      auth: {
-        user: process.env.EMAIL_USER,
-        pass: process.env.EMAIL_PASS,
-      },
-      tls: {
-        ciphers: 'TLS_AES_128_GCM_SHA256',
-        minVersion: 'TLSv1.2',
-        rejectUnauthorized: true
-      }
-    });
-
-    // Email content with sanitized inputs
-    const mailOptions = {
-      from: process.env.DEFAULT_FROM,
-      to: process.env.EMAIL_USER, // Send to the configured email user
-      subject: `New Contact Form Submission from ${sanitizedName}`,
-      text: `
-        Name: ${sanitizedName}
-        Email: ${email}
-        
-        Message:
-        ${sanitizedMessage}
-      `,
-      html: `
-        <h3>New Contact Form Submission</h3>
-        <p><strong>Name:</strong> ${sanitizedName}</p>
-        <p><strong>Email:</strong> ${email}</p>
-        <p><strong>Message:</strong></p>
-        <p>${sanitizedMessage.replace(/\n/g, '<br>')}</p>
-      `,
-    };
-
-    try {
-      const info = await transporter.sendMail(mailOptions);
-      console.log('Email sent successfully:', info.messageId);
-    } catch (emailError) {
-      console.error('Failed to send email:', emailError);
-      return NextResponse.json(
-        { error: 'Failed to send email' },
-        { status: 500 }
-      );
-    }
-
-    return NextResponse.json({ 
-      success: true,
-      message: 'Form submission received successfully'
-    });
-  } catch (error) {
-    console.error('Error processing contact form:', error);
+  const result = contactSchema.safeParse(body);
+  if (!result.success) {
+    const { fieldErrors } = z.flattenError(result.error);
     return NextResponse.json(
-      { error: 'Internal server error' }, // Don't expose detailed error messages
+      { error: 'Please fix the highlighted fields.', fieldErrors },
+      { status: 400 }
+    );
+  }
+
+  const { name, email, message, website } = result.data;
+
+  // Pretend success for bots so they don't retry
+  if (website) {
+    return NextResponse.json({ success: true });
+  }
+
+  if (!isEmailConfigured()) {
+    console.error('Contact form submitted but email is not configured');
+    return NextResponse.json(
+      { error: 'The contact form is temporarily unavailable.' },
+      { status: 503 }
+    );
+  }
+
+  const safeName = escapeHtml(name);
+  const safeEmail = escapeHtml(email);
+  const safeMessage = escapeHtml(message).replace(/\r?\n/g, '<br>');
+  const subjectName = name.replace(/[\r\n]+/g, ' ');
+
+  const sendResult = await sendEmail({
+    to: process.env.CONTACT_TO || (process.env.EMAIL_USER as string),
+    replyTo: `"${subjectName.replace(/"/g, "'")}" <${email}>`,
+    subject: `New Contact Form Submission from ${subjectName}`,
+    text: `Name: ${name}\nEmail: ${email}\n\nMessage:\n${message}\n`,
+    html: `
+      <h3>New Contact Form Submission</h3>
+      <p><strong>Name:</strong> ${safeName}</p>
+      <p><strong>Email:</strong> <a href="mailto:${safeEmail}">${safeEmail}</a></p>
+      <p><strong>Message:</strong></p>
+      <p>${safeMessage}</p>
+    `,
+  });
+
+  if (!sendResult.success) {
+    return NextResponse.json(
+      { error: 'Failed to send your message. Please try again later.' },
       { status: 500 }
     );
   }
-} 
+
+  return NextResponse.json({ success: true });
+}
