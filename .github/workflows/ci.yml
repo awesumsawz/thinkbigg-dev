@@ -1,0 +1,86 @@
+# CI for thinkbigg-dev. Added with the agency-sdlc plugin (step 8).
+# Every check here passed on main when it was added (2026-12-12), so a red run means a new problem.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build and typecheck
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      # Type errors on main when CI was added. `next.config.mjs` sets ignoreBuildErrors, so the build
+      # alone doesn't catch them. Lower this number as errors are fixed; never raise it.
+      TYPECHECK_BASELINE: 6
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+
+      - name: Install
+        run: bun install --frozen-lockfile
+
+      - name: Build
+        run: bun run build
+
+      # Runs after the build: `next build` generates .next/types, which the count includes.
+      - name: Typecheck (no more errors than the baseline)
+        run: |
+          bunx tsc --noEmit > tsc.log || true
+          count=$(grep -c 'error TS' tsc.log || true)
+          echo "TypeScript errors: $count (baseline $TYPECHECK_BASELINE)"
+          if [ "$count" -gt "$TYPECHECK_BASELINE" ]; then
+            cat tsc.log
+            echo "::error::$count TypeScript errors, more than the baseline of $TYPECHECK_BASELINE"
+            exit 1
+          fi
+
+      # `bun run lint` isn't run: ESLint isn't installed, so `next lint` fails on main. Add it here
+      # once ESLint is set up.
+
+  e2e:
+    name: Browser tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      # Playwright tests are added per issue by agency-sdlc; until the first one lands, this job
+      # checks for the config and skips the rest.
+      - name: Check for Playwright tests
+        id: pw
+        run: |
+          if [ -f playwright.config.ts ]; then echo "present=true" >> "$GITHUB_OUTPUT"; else echo "No playwright.config.ts yet; skipping."; fi
+
+      - if: steps.pw.outputs.present == 'true'
+        uses: oven-sh/setup-bun@v2
+
+      - if: steps.pw.outputs.present == 'true'
+        run: bun install --frozen-lockfile
+
+      - if: steps.pw.outputs.present == 'true'
+        run: bunx playwright install --with-deps chromium
+
+      - if: steps.pw.outputs.present == 'true'
+        name: Run Playwright
+        run: bun run test:e2e
+
+      - if: failure() && steps.pw.outputs.present == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: |
+            playwright-report/
+            test-results/
+          retention-days: 7
