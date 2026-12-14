@@ -177,7 +177,7 @@ export default function ContactForm() {
 				<button
 					type="submit"
 					disabled={isSubmitting}
-					className={`w-full py-3 font-pixel text-sm sm:text-base rounded-md transition-colors duration-200 ${
+					className={`w-full py-3 font-pixel ![text-shadow:none] text-sm sm:text-base rounded-md transition-colors duration-200 ${
 						isSubmitting
 							? "bg-dracula-comment text-dracula-foreground cursor-not-allowed"
 							: "bg-dracula-pink hover:bg-dracula-purple text-dracula-background"
